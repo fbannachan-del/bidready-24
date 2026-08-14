@@ -22,7 +22,7 @@ type ProjectRow = {
 type MeResponse = {
   ok: boolean;
   error?: string;
-  account?: { email: string; name: string | null };
+  account?: { email: string; name: string | null; full_access: boolean };
   summary?: { total: number; in_flight: number; complete: number; failed: number };
   projects?: ProjectRow[];
   tender_watches?: Array<{ id: string; keyword: string; region: string; active: boolean; manage_token: string }>;
@@ -48,6 +48,8 @@ export default function AccountDashboardPage() {
   const [claimMsg, setClaimMsg] = useState("");
   const [claimErr, setClaimErr] = useState("");
   const [filter, setFilter] = useState<"all" | "in_flight" | "complete" | "failed">("all");
+  const [starting, setStarting] = useState<"preflight" | "complete" | null>(null);
+  const [startErr, setStartErr] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -67,7 +69,8 @@ export default function AccountDashboardPage() {
   }, [router]);
 
   useEffect(() => {
-    void load();
+    const initialLoad = window.setTimeout(() => void load(), 0);
+    return () => window.clearTimeout(initialLoad);
   }, [load]);
 
   async function claim(e: FormEvent) {
@@ -90,6 +93,24 @@ export default function AccountDashboardPage() {
       await load();
     } catch {
       setClaimErr("Network error.");
+    }
+  }
+
+  async function startFullAccessProject(orderType: "preflight" | "complete") {
+    setStarting(orderType);
+    setStartErr("");
+    try {
+      const res = await fetch("/api/checkout", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ order_type: orderType, access_mode: "demo_full" }),
+      });
+      const json = await res.json() as { ok?: boolean; url?: string; error?: string };
+      if (!res.ok || !json.ok || !json.url) throw new Error(json.error || "Could not create the tender workspace.");
+      window.location.assign(json.url);
+    } catch (error) {
+      setStartErr(error instanceof Error ? error.message : "Could not create the tender workspace.");
+      setStarting(null);
     }
   }
 
@@ -122,19 +143,47 @@ export default function AccountDashboardPage() {
           <p className="mt-3 text-sm text-[var(--slate)]">{data.account.email}</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Link href="/pricing" className="button-primary">Buy another preflight</Link>
+          {data.account.full_access ? (
+            <>
+              <button
+                type="button"
+                onClick={() => void startFullAccessProject("preflight")}
+                disabled={starting !== null}
+                className="button-primary disabled:cursor-wait disabled:opacity-60"
+              >
+                {starting === "preflight" ? "Creating…" : "New preflight"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void startFullAccessProject("complete")}
+                disabled={starting !== null}
+                className="button-secondary disabled:cursor-wait disabled:opacity-60"
+              >
+                {starting === "complete" ? "Creating…" : "New complete pack"}
+              </button>
+            </>
+          ) : (
+            <Link href="/pricing" className="button-primary">Buy another preflight</Link>
+          )}
           <Link href="/alerts" className="button-secondary">Tender alerts</Link>
           <a href="/api/account/logout" className="button-secondary">Sign out</a>
         </div>
       </div>
 
-      <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-950">
-        <strong>Pay per project.</strong> Your account never unlocks free analysis. Each new tender starts at checkout; this hub only lists paid workspaces you own or claim.
-      </p>
+      {data.account.full_access ? (
+        <p className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs leading-5 text-emerald-950">
+          <strong>Full demo access.</strong> Create preflight and complete-pack tender workspaces without checkout. Access remains limited to projects owned by this account.
+        </p>
+      ) : (
+        <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-950">
+          <strong>Pay per project.</strong> Your account never unlocks free analysis. Each new tender starts at checkout; this hub only lists paid workspaces you own or claim.
+        </p>
+      )}
+      {startErr && <p role="alert" className="mt-3 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">{startErr}</p>}
 
       <section className="mt-8 grid gap-3 sm:grid-cols-4">
         {[
-          ["Total paid projects", data.summary?.total ?? 0],
+          [data.account.full_access ? "Total projects" : "Total paid projects", data.summary?.total ?? 0],
           ["In flight", data.summary?.in_flight ?? 0],
           ["Complete", data.summary?.complete ?? 0],
           ["Needs attention", data.summary?.failed ?? 0],
@@ -170,9 +219,22 @@ export default function AccountDashboardPage() {
 
         {projects.length === 0 ? (
           <div className="mt-6 rounded-2xl border border-dashed border-[var(--border-strong)] bg-white p-8 text-center">
-            <p className="font-medium">No paid projects in this view yet</p>
-            <p className="mt-2 text-sm text-[var(--slate)]">Purchase a preflight, or claim a paid workspace you already own.</p>
-            <Link href="/pricing" className="button-primary mt-5 inline-flex">Start a preflight</Link>
+            <p className="font-medium">{data.account.full_access ? "No projects in this view yet" : "No paid projects in this view yet"}</p>
+            <p className="mt-2 text-sm text-[var(--slate)]">
+              {data.account.full_access ? "Create a demo workspace to start showing the tender workflow." : "Purchase a preflight, or claim a paid workspace you already own."}
+            </p>
+            {data.account.full_access ? (
+              <button
+                type="button"
+                onClick={() => void startFullAccessProject("preflight")}
+                disabled={starting !== null}
+                className="button-primary mt-5 inline-flex disabled:cursor-wait disabled:opacity-60"
+              >
+                {starting === "preflight" ? "Creating…" : "Create demo preflight"}
+              </button>
+            ) : (
+              <Link href="/pricing" className="button-primary mt-5 inline-flex">Start a preflight</Link>
+            )}
           </div>
         ) : (
           <div className="mt-5 divide-y divide-[var(--border)] overflow-hidden rounded-2xl border border-[var(--border)] bg-white">

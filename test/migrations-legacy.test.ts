@@ -19,6 +19,14 @@ before(() => {
       status TEXT DEFAULT 'new',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE customer_accounts (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      name TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_login_at TEXT
+    );
+    INSERT INTO customer_accounts (id, email) VALUES ('acct_legacy00000000000000', 'legacy@example.com');
   `);
   legacy.close();
 });
@@ -40,6 +48,12 @@ test("upgrades the legacy support table before creating new indexes", async () =
   assert.ok(columns.some((item) => item.name === "updated_at"));
   const indexes = db.prepare(`PRAGMA index_list(support_requests)`).all() as Array<{ name: string }>;
   assert.ok(indexes.some((item) => item.name === "idx_support_requests_ip"));
+  const accountColumns = db.prepare(`PRAGMA table_info(customer_accounts)`).all() as Array<{ name: string }>;
+  assert.ok(accountColumns.some((item) => item.name === "access_tier"));
+  assert.equal(
+    (db.prepare(`SELECT access_tier FROM customer_accounts WHERE id = 'acct_legacy00000000000000'`).get() as { access_tier: string }).access_tier,
+    "standard",
+  );
   assert.deepEqual(db.prepare(`PRAGMA foreign_key_check`).all(), []);
 
   const { inspectSchemaReadiness } = await import("../lib/schema-readiness");

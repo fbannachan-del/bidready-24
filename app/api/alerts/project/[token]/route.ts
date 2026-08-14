@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getProjectByToken } from "@/lib/projects";
+import { resolveAccessibleProjectFromRequest } from "@/lib/project-access";
 import {
   getProjectAlertSettings,
   PROJECT_ALERT_STAGES,
@@ -16,9 +16,9 @@ const BodySchema = z.object({
   active: z.boolean().optional().default(true),
 }).strict();
 
-export async function GET(_req: NextRequest, { params }: { params: Promise<{ token: string }> }) {
+export async function GET(req: NextRequest, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  const project = getProjectByToken(token);
+  const project = resolveAccessibleProjectFromRequest(req, token);
   if (!project) return NextResponse.json({ error: "Invalid or expired project link" }, { status: 404 });
 
   const settings = getProjectAlertSettings(project.id);
@@ -57,7 +57,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ tok
 
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  const project = getProjectByToken(token);
+  const project = resolveAccessibleProjectFromRequest(req, token);
   if (!project) return NextResponse.json({ error: "Invalid or expired project link" }, { status: 404 });
 
   const parsed = BodySchema.safeParse(await req.json().catch(() => null));
