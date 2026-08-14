@@ -331,6 +331,7 @@ db.exec(`
     id TEXT PRIMARY KEY,
     email TEXT NOT NULL UNIQUE,
     name TEXT,
+    access_tier TEXT NOT NULL DEFAULT 'standard' CHECK (access_tier IN ('standard', 'demo_full')),
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     last_login_at TEXT
   );
@@ -358,6 +359,12 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_project_accounts_account ON project_accounts(account_id);
 `);
+
+ensureColumn(
+  "customer_accounts",
+  "access_tier",
+  "TEXT NOT NULL DEFAULT 'standard' CHECK (access_tier IN ('standard', 'demo_full'))",
+);
 
 // Optional owner pointer on projects (idempotent)
 {

@@ -1,18 +1,15 @@
 import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
-import { spawnSync } from "node:child_process";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { BASE_URL, PUBLIC_ROUTES, get, skipIfNoServer, sourceHrefInventory } from "./_helpers";
+import { BASE_URL, PUBLIC_ROUTES, get, serverAvailable, sourceHrefInventory } from "./_helpers";
 
 describe("Agent 20 — Cross-cutting API, security, health, regressions", () => {
   it("source href inventory has no obviously broken static paths", () => {
     const inventory = sourceHrefInventory();
     const staticOk = new Set([
-      "/", "/pricing", "/checkout", "/contact", "/login", "/account/login", "/alerts", "/security", "/sample-report",
+      "/", "/pricing", "/checkout", "/contact", "/login", "/account", "/account/login", "/alerts", "/alerts/manage", "/security", "/sample-report",
       "/cleaning-tenders", "/cleaning-tenders/jobs", "/legal", "/legal/privacy",
       "/legal/data", "/legal/terms", "/legal/refund", "/legal/acceptable-use",
-      "/admin", "/admin/locked", "/admin/tests/end-to-end",
+      "/admin", "/admin/locked", "/admin/analyse", "/admin/accounts/access", "/admin/tests/end-to-end",
       "/#how-it-works", "/#deliverables",
     ]);
     const suspects: string[] = [];
@@ -34,11 +31,13 @@ describe("Agent 20 — Cross-cutting API, security, health, regressions", () => 
   });
 
   describe("HTTP", () => {
-    before(async function () {
-      await skipIfNoServer(this);
+    let hasServer = false;
+    before(async () => {
+      hasServer = await serverAvailable();
     });
 
-    it("health endpoint reports service status", async () => {
+    it("health endpoint reports service status", async (context) => {
+      if (!hasServer) return context.skip(`Server not reachable at ${BASE_URL}`);
       const res = await fetch(`${BASE_URL}/api/health`);
       assert.ok(res.status === 200 || res.status === 503);
       const body = await res.json() as { status: string; service: string };
@@ -46,7 +45,8 @@ describe("Agent 20 — Cross-cutting API, security, health, regressions", () => 
       assert.ok(body.status === "ok" || body.status === "not_ready");
     });
 
-    it("all public routes return non-5xx", async () => {
+    it("all public routes return non-5xx", async (context) => {
+      if (!hasServer) return context.skip(`Server not reachable at ${BASE_URL}`);
       const failures: string[] = [];
       for (const path of PUBLIC_ROUTES) {
         const { status } = await get(path);
@@ -55,7 +55,8 @@ describe("Agent 20 — Cross-cutting API, security, health, regressions", () => 
       assert.deepEqual(failures, []);
     });
 
-    it("webhook without signature is rejected", async () => {
+    it("webhook without signature is rejected", async (context) => {
+      if (!hasServer) return context.skip(`Server not reachable at ${BASE_URL}`);
       const res = await fetch(`${BASE_URL}/api/webhooks/stripe`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -64,7 +65,8 @@ describe("Agent 20 — Cross-cutting API, security, health, regressions", () => 
       assert.ok(res.status === 400 || res.status === 401 || res.status === 500 || res.status === 503);
     });
 
-    it("project APIs isolate invalid tokens", async () => {
+    it("project APIs isolate invalid tokens", async (context) => {
+      if (!hasServer) return context.skip(`Server not reachable at ${BASE_URL}`);
       for (const path of [
         "/api/project/invalid/run",
         "/api/project/invalid/intake",

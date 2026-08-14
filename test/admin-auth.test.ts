@@ -13,6 +13,7 @@ import {
   verifyAdminSessionToken,
 } from "../lib/admin-auth";
 import { POST } from "../app/api/admin/session/route";
+import { CUSTOMER_SESSION_COOKIE, createCustomerSessionToken } from "../lib/customer-auth";
 import { proxy } from "../proxy";
 
 describe("admin session cryptography", () => {
@@ -297,6 +298,17 @@ describe("admin proxy", () => {
     }));
     assert.equal(response.status, 307);
     assert.match(response.headers.get("location") ?? "", /\/admin\/locked\?next=%2Fadmin%2Fprojects%2Fproj_1$/);
+  });
+
+  it("does not treat a valid customer session as an admin session", () => {
+    const customerToken = createCustomerSessionToken({ accountId: "acct_aaaaaaaaaaaaaaaaaaaa" });
+    for (const path of ["/admin", "/admin/analyse", "/admin/tests/create-project"]) {
+      const response = proxy(new NextRequest(`https://www.bidready24.com${path}`, {
+        headers: { cookie: `${CUSTOMER_SESSION_COOKIE}=${customerToken}` },
+      }));
+      assert.equal(response.status, 307, path);
+      assert.match(response.headers.get("location") ?? "", /\/admin\/locked/);
+    }
   });
 
   it("does not use ambient APP_URL from other test processes when unset", () => {

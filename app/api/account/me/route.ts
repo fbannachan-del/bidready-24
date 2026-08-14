@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   CUSTOMER_SESSION_COOKIE,
   accountFromRequest,
+  customerHasFullAccess,
   listAccountProjects,
   projectIsPaidEligible,
 } from "@/lib/customer-auth";
@@ -83,6 +84,7 @@ export async function GET(req: NextRequest) {
       id: account.id,
       email: account.email,
       name: account.name,
+      full_access: customerHasFullAccess(account),
       created_at: account.created_at,
       last_login_at: account.last_login_at,
     },

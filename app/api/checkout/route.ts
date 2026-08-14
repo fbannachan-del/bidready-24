@@ -5,19 +5,65 @@ import { recordCheckoutSession } from "@/lib/payments";
 import { CHECKOUT_ACCESS_COOKIE, CHECKOUT_ACCESS_SECONDS, createCheckoutAccessToken } from "@/lib/checkout-access";
 import {
   CUSTOMER_SESSION_COOKIE,
+  FullAccessProjectRateLimitError,
   accountFromRequest,
+  createFullAccessProjectForAccount,
+  customerHasFullAccess,
   getOrCreateAccount,
   linkProjectToAccount,
 } from "@/lib/customer-auth";
+import { isTrustedBrowserPost } from "@/lib/admin-auth";
 
 export async function POST(req: NextRequest) {
-  const body = await req.json().catch(() => ({})) as { order_type?: string; account_email?: string };
+  const body = await req.json().catch(() => ({})) as { order_type?: string; account_email?: string; access_mode?: string };
   const order_type = body.order_type === "complete" ? "complete" : "preflight";
   const amount_pence = order_type === "preflight" ? 14900 : 34900;
   const label = order_type === "preflight" ? "Tender Preflight" : "Complete Pack";
 
   const sessionAccount = accountFromRequest(req.cookies.get(CUSTOMER_SESSION_COOKIE)?.value);
   const accountEmail = typeof body.account_email === "string" ? body.account_email.trim() : "";
+  const requestsFullAccess = body.access_mode === "demo_full";
+
+  // The account dashboard explicitly requests demo creation. If its session
+  // has expired or access was revoked while the page was open, fail closed;
+  // never turn that free CTA into a paid Stripe checkout.
+  if (requestsFullAccess && !sessionAccount) {
+    return NextResponse.json({ ok: false, error: "Sign in again to create a demo workspace." }, { status: 401 });
+  }
+  if (requestsFullAccess && !customerHasFullAccess(sessionAccount)) {
+    return NextResponse.json({ ok: false, error: "Full demo access is not enabled for this account." }, { status: 403 });
+  }
+
+  // A persisted full-access entitlement is deliberately tied to the signed
+  // customer session. Never trust account_email from the request body here.
+  if (sessionAccount && customerHasFullAccess(sessionAccount)) {
+    if (!isTrustedBrowserPost(req.url, req.headers, process.env.APP_URL)) {
+      return NextResponse.json({ ok: false, error: "Invalid request origin." }, { status: 403 });
+    }
+    let project;
+    try {
+      project = createFullAccessProjectForAccount(sessionAccount.id, order_type);
+    } catch (error) {
+      if (error instanceof FullAccessProjectRateLimitError) {
+        const response = NextResponse.json({ ok: false, error: "Too many demo workspaces were created recently. Try again in an hour." }, { status: 429 });
+        response.headers.set("Retry-After", "3600");
+        return response;
+      }
+      throw error;
+    }
+    if (!project) {
+      return NextResponse.json({ ok: false, error: "Full access could not be verified." }, { status: 403 });
+    }
+    const response = NextResponse.json({
+      ok: true,
+      full_access: true,
+      project_id: project.id,
+      url: `/project/${project.secure_token}`,
+      linked_to_account: true,
+    });
+    response.headers.set("Cache-Control", "private, no-store, max-age=0");
+    return response;
+  }
 
   if (process.env.NODE_ENV !== "production" && process.env.ALLOW_SIMULATED_CHECKOUT === "true") {
     const project = createProject({ order_type, amount_pence });

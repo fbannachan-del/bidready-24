@@ -1,5 +1,6 @@
 import { listProjectsForAdmin } from "@/lib/projects";
 import { listSupportRequests } from "@/lib/support";
+import { listCustomerAccounts } from "@/lib/customer-auth";
 import { AlertTriangle, ArrowRight, Bot, CircleAlert, Clock3, FlaskConical, Gauge, ListChecks, Play, Radar, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 
@@ -32,9 +33,10 @@ function displayDate(value?: string | null) {
   return new Intl.DateTimeFormat("en-GB", { dateStyle: "medium" }).format(date);
 }
 
-export default async function AdminHome({ searchParams }: { searchParams: Promise<{ e2e?: string }> }) {
+export default async function AdminHome({ searchParams }: { searchParams: Promise<{ e2e?: string; access?: string }> }) {
   const query = await searchParams;
   const projects = listProjectsForAdmin() as AdminProject[];
+  const customerAccounts = listCustomerAccounts();
   let supportRequests: ReturnType<typeof listSupportRequests> = [];
   let supportUnavailable = false;
   try {
@@ -82,6 +84,49 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
           <form action="/admin/tests/end-to-end" method="post">
             <button type="submit" className="inline-flex min-h-11 w-full items-center justify-center gap-2 bg-[#3F5BC9] px-5 text-xs font-semibold text-white hover:bg-[#33489F]"><Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" /> Run end-to-end test</button>
           </form>
+        </section>
+
+        <section className="mb-5 overflow-hidden border border-[#D9D5CB] bg-[#FBFAF6]">
+          <div className="border-b border-slate-200 p-5">
+            <h2 className="font-semibold text-slate-950">Customer access</h2>
+            <p className="mt-1 text-xs text-slate-500">Grant or revoke payment-free demo workspaces without giving access to other customers or the admin console.</p>
+            {query.access === "updated" && <p role="status" className="mt-3 border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">Customer access updated and audited.</p>}
+            {query.access === "not_found" && <p role="alert" className="mt-3 border border-red-200 bg-red-50 p-3 text-xs text-red-900">That customer account could not be found.</p>}
+          </div>
+          {customerAccounts.length === 0 ? (
+            <p className="p-5 text-sm text-slate-500">No customer accounts yet.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[760px] text-left text-sm">
+                <thead className="bg-slate-50 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+                  <tr><th className="px-5 py-3">Customer</th><th className="px-4 py-3">Last sign-in</th><th className="px-4 py-3">Access</th><th className="px-5 py-3"><span className="sr-only">Update</span></th></tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {customerAccounts.map((account) => (
+                    <tr key={account.id}>
+                      <td className="px-5 py-4"><div className="font-medium text-slate-950">{account.email}</div><div className="mt-1 font-mono text-[10px] text-slate-500">{account.id}</div></td>
+                      <td className="px-4 py-4 text-xs text-slate-600">{displayDate(account.last_login_at)}</td>
+                      <td className="px-4 py-4">
+                        <span className={`inline-flex rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide ${account.access_tier === "demo_full" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-slate-200 bg-slate-50 text-slate-700"}`}>
+                          {account.access_tier === "demo_full" ? "Full demo" : "Standard"}
+                        </span>
+                      </td>
+                      <td className="px-5 py-4">
+                        <form action="/admin/accounts/access" method="post" className="flex items-center justify-end gap-2">
+                          <input type="hidden" name="account_id" value={account.id} />
+                          <select name="access_tier" defaultValue={account.access_tier} aria-label={`Access for ${account.email}`} className="min-h-9 border border-[#B7B2A7] bg-white px-2 text-xs">
+                            <option value="standard">Standard</option>
+                            <option value="demo_full">Full demo</option>
+                          </select>
+                          <button type="submit" className="min-h-9 bg-[#1457FF] px-3 text-xs font-semibold text-white hover:bg-[#0C45D8]">Update</button>
+                        </form>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
 
         <section aria-label="Portfolio health" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

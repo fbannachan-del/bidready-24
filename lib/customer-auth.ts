@@ -1,16 +1,27 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { getDb } from "./db";
-import type { ProjectRow } from "./projects";
+import { createProject, type ProjectRow } from "./projects";
 import { publicAppUrl } from "./admin-auth";
 import { deliverAlert } from "./notify";
 
 export const CUSTOMER_SESSION_COOKIE = "br24_customer_session";
 export const CUSTOMER_SESSION_SECONDS = 30 * 24 * 60 * 60; // 30 days
+export const FULL_ACCESS_PROJECTS_PER_HOUR = 20;
+
+export class FullAccessProjectRateLimitError extends Error {
+  constructor() {
+    super("full_access_project_rate_limit");
+    this.name = "FullAccessProjectRateLimitError";
+  }
+}
+
+export type CustomerAccessTier = "standard" | "demo_full";
 
 export type CustomerAccount = {
   id: string;
   email: string;
   name: string | null;
+  access_tier: CustomerAccessTier;
   created_at: string;
   last_login_at: string | null;
 };
@@ -28,6 +39,7 @@ export function ensureCustomerTables() {
       id TEXT PRIMARY KEY,
       email TEXT NOT NULL UNIQUE,
       name TEXT,
+      access_tier TEXT NOT NULL DEFAULT 'standard' CHECK (access_tier IN ('standard', 'demo_full')),
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       last_login_at TEXT
     );
@@ -57,6 +69,10 @@ export function ensureCustomerTables() {
 
     -- Optional owner column on projects for fast lookup
   `);
+  const accountCols = db.prepare(`PRAGMA table_info(customer_accounts)`).all() as Array<{ name: string }>;
+  if (!accountCols.some((c) => c.name === "access_tier")) {
+    db.exec(`ALTER TABLE customer_accounts ADD COLUMN access_tier TEXT NOT NULL DEFAULT 'standard' CHECK (access_tier IN ('standard', 'demo_full'))`);
+  }
   try {
     const cols = db.prepare(`PRAGMA table_info(projects)`).all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === "owner_account_id")) {
@@ -78,7 +94,11 @@ function normalizeEmail(email: string) {
 }
 
 function sessionSigningKey() {
-  const secret = process.env.CUSTOMER_SESSION_SECRET || process.env.ADMIN_SESSION_SECRET || process.env.CHECKOUT_SESSION_SECRET || "bidready-customer-dev-only";
+  const configured = process.env.CUSTOMER_SESSION_SECRET?.trim();
+  if (process.env.NODE_ENV === "production" && (!configured || configured.length < 32)) {
+    throw new Error("CUSTOMER_SESSION_SECRET must be configured with at least 32 characters in production");
+  }
+  const secret = configured || "bidready-customer-dev-only";
   return createHash("sha256").update("bidready24:customer-session:v1\0").update(secret).digest();
 }
 
@@ -136,6 +156,74 @@ export function getOrCreateAccount(email: string, name?: string | null): Custome
   return getAccountById(id)!;
 }
 
+export function customerHasFullAccess(account?: Pick<CustomerAccount, "access_tier"> | null): boolean {
+  return account?.access_tier === "demo_full";
+}
+
+export function listCustomerAccounts(limit = 100): CustomerAccount[] {
+  ensureCustomerTables();
+  const boundedLimit = Math.max(1, Math.min(250, Math.trunc(limit)));
+  return db.prepare(`
+    SELECT * FROM customer_accounts
+    ORDER BY COALESCE(last_login_at, created_at) DESC, created_at DESC
+    LIMIT ?
+  `).all(boundedLimit) as CustomerAccount[];
+}
+
+export function setCustomerAccessTier(accountId: string, accessTier: CustomerAccessTier): CustomerAccount | null {
+  ensureCustomerTables();
+  if (!accountId.startsWith("acct_") || !["standard", "demo_full"].includes(accessTier)) return null;
+  const account = getAccountById(accountId);
+  if (!account) return null;
+
+  return db.transaction(() => {
+    db.prepare(`UPDATE customer_accounts SET access_tier = ? WHERE id = ?`).run(accessTier, accountId);
+    db.prepare(`
+      INSERT INTO audit_events (id, actor, action, entity, entity_id, details_json)
+      VALUES (?, 'admin', 'customer_access_tier_changed', 'customer_account', ?, ?)
+    `).run(
+      `aud_access_${randomBytes(8).toString("hex")}`,
+      accountId,
+      JSON.stringify({ from: account.access_tier, to: accessTier }),
+    );
+    return getAccountById(accountId)!;
+  })();
+}
+
+/** Creates a zero-value paid workspace owned only by a currently entitled account. */
+export function createFullAccessProjectForAccount(
+  accountId: string,
+  orderType: "preflight" | "complete",
+): { id: string; secure_token: string } | null {
+  ensureCustomerTables();
+  const account = getAccountById(accountId);
+  if (!account || !customerHasFullAccess(account)) return null;
+
+  return db.transaction(() => {
+    const recent = db.prepare(`
+      SELECT COUNT(*) AS count FROM audit_events
+      WHERE actor = ? AND action = 'full_access_project_created'
+        AND created_at > datetime('now', '-1 hour')
+    `).get(account.id) as { count: number };
+    if (recent.count >= FULL_ACCESS_PROJECTS_PER_HOUR) throw new FullAccessProjectRateLimitError();
+
+    const project = createProject({ order_type: orderType, amount_pence: 0 });
+    db.prepare(`UPDATE projects SET status = 'paid', updated_at = datetime('now') WHERE id = ?`).run(project.id);
+    linkProjectToAccount(project.id, account.id, "demo_full");
+    db.prepare(`
+      INSERT INTO audit_events (id, project_id, actor, action, entity, entity_id, details_json)
+      VALUES (?, ?, ?, 'full_access_project_created', 'project', ?, ?)
+    `).run(
+      `aud_demo_${randomBytes(8).toString("hex")}`,
+      project.id,
+      account.id,
+      project.id,
+      JSON.stringify({ order_type: orderType, access_tier: account.access_tier }),
+    );
+    return project;
+  })();
+}
+
 export function requestMagicLogin(email: string, requestUrl: string): { ok: true; devLink?: string } {
   ensureCustomerTables();
   const account = getOrCreateAccount(email);
@@ -160,7 +248,9 @@ export function requestMagicLogin(email: string, requestUrl: string): { ok: true
       link,
       "",
       "If you did not request this, you can ignore this message.",
-      "Projects still require individual payment — your account only organises paid workspaces you own.",
+      customerHasFullAccess(account)
+        ? "Your account includes full demo access for creating tender workspaces."
+        : "Projects still require individual payment — your account only organises paid workspaces you own.",
     ].join("\n"),
     meta: { accountId: account.id, event: "magic_login" },
   });

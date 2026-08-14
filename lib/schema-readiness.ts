@@ -11,6 +11,7 @@ const REQUIRED_TABLES = [
 ] as const;
 
 const REQUIRED_COLUMNS: Record<string, readonly string[]> = {
+  customer_accounts: ["access_tier"],
   support_requests: ["project_ref", "ip_hash", "updated_at"],
   requirements: ["analysis_run_id", "requirement_key"],
   clarifications: ["analysis_run_id", "status"],
